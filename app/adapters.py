@@ -93,30 +93,49 @@ class OpaAdapter:
     async def evaluate(self, attributes: dict[str, Any]) -> dict[str, Any]:
         if self.settings.opa_url:
             async with httpx.AsyncClient(timeout=5) as client:
-                response = await client.post(
-                    f"{self.settings.opa_url.rstrip('/')}/v1/data/mvp/decision",
+                base_url = self.settings.opa_url.rstrip("/")
+                platform_response = await client.post(
+                    f"{base_url}/v1/data/mvp/platform/decision",
                     json={"input": attributes},
                 )
-                response.raise_for_status()
-                return response.json().get("result", {})
+                platform_response.raise_for_status()
+                organization_response = await client.post(
+                    f"{base_url}/v1/data/mvp/organization/decision",
+                    json={"input": attributes},
+                )
+                organization_response.raise_for_status()
+
+            decisions = [
+                platform_response.json().get("result"),
+                organization_response.json().get("result"),
+            ]
+            priority = {"AUTHORIZED": 0, "MASKED": 1, "REJECTED": 2}
+            if any(decision not in priority for decision in decisions):
+                raise RuntimeError("OPA returned an invalid or missing decision")
+            decision = max(decisions, key=priority.__getitem__)
+            return {
+                "decision": decision,
+                "reason_code": "POLICY_DENIED" if decision == "REJECTED" else None,
+                "policy_source": "OPA",
+            }
         if not self.settings.demo_mode:
             raise RuntimeError("OPA unavailable")
 
         if attributes["destination_profile"] != self.settings.allowed_destination:
-            return {"decision": "REJECTED", "reason_code": "DESTINATION_NOT_ALLOWED"}
+            return {"decision": "REJECTED", "reason_code": "DESTINATION_NOT_ALLOWED", "policy_source": "SIMULATOR"}
         if attributes["classification_missing"]:
-            return {"decision": "REJECTED", "reason_code": "CLASSIFICATION_MISSING"}
+            return {"decision": "REJECTED", "reason_code": "CLASSIFICATION_MISSING", "policy_source": "SIMULATOR"}
         if attributes["organization_mismatch"]:
-            return {"decision": "REJECTED", "reason_code": "POLICY_DENIED"}
+            return {"decision": "REJECTED", "reason_code": "POLICY_DENIED", "policy_source": "SIMULATOR"}
         if attributes["quota_exceeded"]:
-            return {"decision": "REJECTED", "reason_code": "QUOTA_EXCEEDED"}
+            return {"decision": "REJECTED", "reason_code": "QUOTA_EXCEEDED", "policy_source": "SIMULATOR"}
         if attributes["sensitive_data"] and attributes["masking_allowed"]:
-            return {"decision": "MASKED", "reason_code": None}
+            return {"decision": "MASKED", "reason_code": None, "policy_source": "SIMULATOR"}
         if attributes["sensitive_data"]:
-            return {"decision": "REJECTED", "reason_code": "SENSITIVE_DATA_NOT_MASKED"}
+            return {"decision": "REJECTED", "reason_code": "SENSITIVE_DATA_NOT_MASKED", "policy_source": "SIMULATOR"}
         if attributes["injection_suspected"]:
-            return {"decision": "REJECTED", "reason_code": "PROMPT_INJECTION_SUSPECTED"}
-        return {"decision": "AUTHORIZED", "reason_code": None}
+            return {"decision": "REJECTED", "reason_code": "PROMPT_INJECTION_SUSPECTED", "policy_source": "SIMULATOR"}
+        return {"decision": "AUTHORIZED", "reason_code": None, "policy_source": "SIMULATOR"}
 
 
 class LocalModelAdapter:

@@ -11,6 +11,7 @@ services:
       M2_SERVICE_TOKEN: "demo-m2-token"
       M2_SERVICE_ORGANIZATION: "org-demo-001"
       LOCAL_DESTINATION_PROFILE: "local-compliance-demo"
+      OPA_URL: "http://opa:8181"
       OUTBOX_DB_PATH: "/data/outbox.sqlite3"
     volumes:
       - gateway-data:/data

@@ -91,6 +91,7 @@ class Pipeline:
             "output": "NOT_CHECKED",
             "quota": "NOT_CHECKED",
             "references": "NOT_CHECKED",
+            "policy_engine": "NOT_USED",
         }
 
         if request.caller_module != identity.module:
@@ -132,7 +133,9 @@ class Pipeline:
         try:
             policy = await self.opa.evaluate(attributes)
         except Exception:
+            event_control["policy_engine"] = "OPA_ERROR"
             return await self._reject_and_trace(request, "POLICY_DENIED", policy_versions, None, False, event_control, started)
+        event_control["policy_engine"] = policy["policy_source"]
 
         if policy.get("decision") == "REJECTED":
             event_control["quota"] = "EXCEEDED" if policy.get("reason_code") == "QUOTA_EXCEEDED" else "VALID"
@@ -291,6 +294,7 @@ class Pipeline:
             "prompt_template_id": request.prompt_template_id,
             "prompt_version": request.prompt_version,
             "model_used": result["model_used"],
+            "policy_engine": controls["policy_engine"],
             "controls": controls,
             "references_status": result["references_status"],
             "duration_ms": int((time.monotonic() - started) * 1000),

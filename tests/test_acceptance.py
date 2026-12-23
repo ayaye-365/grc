@@ -1,6 +1,9 @@
 import os
 import sqlite3
+import asyncio
+import json
 from copy import deepcopy
+from dataclasses import replace
 
 os.environ["DEMO_MODE"] = "true"
 os.environ["M2_SERVICE_TOKEN"] = "demo-m2-token"
@@ -45,12 +48,19 @@ base_request = {
 
 
 def submit(payload):
-    return client.post("/v1/requests", json=payload, headers=headers)
+    request_headers = {
+        **headers,
+        "X-Correlation-ID": payload["correlation_id"],
+    }
+    return client.post("/v1/requests", json=payload, headers=request_headers)
 
 
 def setup_function():
-    os.environ["OUTBOX_DB_PATH"] = "data/test-outbox.sqlite3"
-    import app.main
+    from app.main import pipeline
+
+    pipeline.outbox.ensure()
+    with sqlite3.connect(pipeline.outbox.path) as connection:
+        connection.execute("DELETE FROM outbox_events")
 
 
 def test_mvp01_authenticated_authorized():
@@ -174,13 +184,105 @@ def test_mvp12_malformed_authentication_does_not_call_gateway():
     assert response.status_code == 401
 
 
+def test_opa_uses_both_policies_and_restrictive_decision(monkeypatch):
+    from app import adapters
+    from app.adapters import OpaAdapter
+    from app.config import get_settings
+
+    requested_urls = []
+
+    class FakeResponse:
+        def __init__(self, decision):
+            self.decision = decision
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"result": self.decision}
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json):
+            requested_urls.append(url)
+            if url.endswith("/platform/decision"):
+                return FakeResponse("AUTHORIZED")
+            return FakeResponse("REJECTED")
+
+    monkeypatch.setattr(adapters.httpx, "AsyncClient", FakeAsyncClient)
+    settings = replace(get_settings(), opa_url="http://opa:8181")
+    result = asyncio.run(
+        OpaAdapter(settings).evaluate(
+            {
+                "use_case": "compliance.analysis",
+                "destination_profile": "local-compliance-demo",
+            }
+        )
+    )
+
+    assert requested_urls == [
+        "http://opa:8181/v1/data/mvp/platform/decision",
+        "http://opa:8181/v1/data/mvp/organization/decision",
+    ]
+    assert result["decision"] == "REJECTED"
+    assert result["policy_source"] == "OPA"
+
+
+def test_live_opa_platform_allows_organization_rejects():
+    import pytest
+
+    if not os.getenv("OPA_URL"):
+        pytest.skip("OPA_URL is not configured; requires a running OPA service")
+
+    from app.adapters import OpaAdapter
+    from app.config import get_settings
+
+    result = asyncio.run(
+        OpaAdapter(get_settings()).evaluate(
+            {
+                "use_case": "compliance.analysis",
+                "destination_profile": "local-compliance-demo",
+                "organization_mismatch": False,
+                "organization_policy_denied": True,
+                "platform_policy_denied": False,
+                "quota_exceeded": False,
+                "classification_missing": False,
+                "sensitive_data": False,
+                "masking_allowed": True,
+            }
+        )
+    )
+
+    assert result["decision"] == "REJECTED"
+    assert result["policy_source"] == "OPA"
+
+
 def test_no_sensitive_values_in_outbox():
+    masked_request = deepcopy(base_request)
+    masked_request["evidence"][0]["excerpt"] = "Email: demo@example.test"
+    rejected_request = deepcopy(base_request)
+    rejected_request["request_id"] = "req-secret"
+    rejected_request["correlation_id"] = "corr-secret"
+    rejected_request["evidence"][0]["excerpt"] = "api_key=DEMO_SECRET_VALUE"
+    assert submit(masked_request).status_code == 200
+    assert submit(rejected_request).status_code == 200
+
     db_path = "data/test-outbox.sqlite3"
-    if not os.path.exists(db_path):
-        return
     with sqlite3.connect(db_path) as connection:
         payload = "\n".join(
             row[0] for row in connection.execute("SELECT payload FROM outbox_events")
         )
     assert "demo@example.test" not in payload
     assert "DEMO_SECRET_VALUE" not in payload
+    events = [json.loads(line) for line in payload.splitlines()]
+    assert events
+    expected_engine = "OPA" if os.getenv("OPA_URL") else "SIMULATOR"
+    assert all(event["policy_engine"] == expected_engine for event in events)
