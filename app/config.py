@@ -16,6 +16,15 @@ class Settings:
     model_name: str
     journal_url: str | None
     outbox_path: Path
+    max_requests_per_window: int
+    quota_window_seconds: int
+
+
+def _positive_int(name: str, default: int) -> int:
+    value = int(os.getenv(name, str(default)))
+    if value <= 0:
+        raise ValueError(f"{name} must be greater than zero")
+    return value
 
 
 def get_settings() -> Settings:
@@ -33,4 +42,6 @@ def get_settings() -> Settings:
         model_name=os.getenv("LOCAL_MODEL_NAME", "local-compliance-model"),
         journal_url=os.getenv("JOURNAL_URL") or None,
         outbox_path=Path(os.getenv("OUTBOX_DB_PATH", "data/outbox.sqlite3")),
+        max_requests_per_window=_positive_int("MAX_REQUESTS_PER_WINDOW", 60),
+        quota_window_seconds=_positive_int("QUOTA_WINDOW_SECONDS", 60),
     )

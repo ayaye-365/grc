@@ -24,6 +24,7 @@ Sans `OPA_URL`, l'évaluation des politiques utilise le simulateur Python et les
 ## Démarrage avec OPA
 
 Compose configure la passerelle avec `OPA_URL=http://opa:8181` et démarre le serveur OPA avec les politiques Rego du dossier `policies/`.
+La passerelle et OPA sont attachés au réseau Compose `default` déclaré `internal: true`, sans route de sortie vers les réseaux externes. Les ports publiés permettent l'accès entrant depuis l'hôte, mais ne donnent pas aux conteneurs un accès sortant aux fournisseurs IA.
 
 ```powershell
 docker compose up -d --build
@@ -69,6 +70,16 @@ docker compose exec -T gateway rm -f /tmp/test_acceptance.py
 ```
 
 Cette configuration active aussi un test réel où la politique plateforme autorise et la politique organisme refuse. Les autres adaptateurs restent simulés tant que leurs propres URL ne sont pas configurées. Pour un lancement depuis l'hôte, configurez plutôt `$env:OPA_URL="http://localhost:8181"` avant `python -m pytest -q`.
+
+## Quotas
+
+Le compteur SQLite est partagé par organisme et par fenêtre fixe. Chaque requête authentifiée est comptée avant le traitement; la requête N+1 est refusée avec `QUOTA_EXCEEDED`. Les paramètres positifs se règlent avec `MAX_REQUESTS_PER_WINDOW` et `QUOTA_WINDOW_SECONDS` (défaut de démonstration : 60 requêtes par 60 secondes). La table des compteurs est stockée dans la même base SQLite que l'outbox.
+
+## Appels directs aux fournisseurs (MVP-12)
+
+Le schéma de requête rejette les champs explicites d'URL de fournisseur/modèle et de credentials (par exemple `provider_url`, `model_url`, `api_key` ou `secret_key`); le SDK ne contient pas de clé fournisseur. Côté infrastructure, `internal: true` coupe la sortie réseau des conteneurs gateway et OPA de Compose. Les ports publiés ne sont que des ports entrants.
+
+M2 n'est pas un service de ce fichier Compose. S'il s'exécute hors de ce réseau, Compose ne contrôle pas ses sorties : l'hôte ou le réseau de déploiement doit alors appliquer sa propre règle de sortie restrictive. Le MVP ne prétend pas avoir testé une tentative d'accès direct depuis un processus M2 absent.
 
 ## Adaptateurs et limites
 

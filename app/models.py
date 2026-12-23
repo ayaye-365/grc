@@ -1,6 +1,6 @@
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Evidence(BaseModel):
@@ -32,6 +32,45 @@ class GatewayRequest(BaseModel):
     destination_profile: str = Field(min_length=1, max_length=128)
     response_schema: Literal["compliance-finding-v1"]
     timeout_ms: int = Field(default=30000, ge=100, le=120000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_provider_configuration(cls, value: Any) -> Any:
+        forbidden_keys = {
+            "apikey",
+            "baseurl",
+            "endpoint",
+            "endpointurl",
+            "modelurl",
+            "providerapikey",
+            "providerendpoint",
+            "providerurl",
+            "secret",
+            "secretkey",
+            "systemprompt",
+            "token",
+            "url",
+        }
+
+        def validate_fields(candidate: Any) -> None:
+            if isinstance(candidate, dict):
+                for key, nested_value in candidate.items():
+                    normalized_key = "".join(
+                        character.lower()
+                        for character in str(key)
+                        if character.isalnum()
+                    )
+                    if normalized_key in forbidden_keys:
+                        raise ValueError(
+                            "provider endpoints and credentials are not accepted"
+                        )
+                    validate_fields(nested_value)
+            elif isinstance(candidate, list):
+                for nested_value in candidate:
+                    validate_fields(nested_value)
+
+        validate_fields(value)
+        return value
 
     @field_validator("correlation_id")
     @classmethod

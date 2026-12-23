@@ -1,6 +1,7 @@
 import html
 import re
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -223,3 +224,51 @@ class Outbox:
                 )
                 delivered += 1
         return delivered
+
+
+class QuotaCounter:
+    def __init__(self, path: Path):
+        self.path = path
+
+    def consume(
+        self,
+        organization_id: str,
+        max_requests: int,
+        window_seconds: int,
+    ) -> tuple[int, bool]:
+        window_start = int(time.time()) // window_seconds * window_seconds
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.path, timeout=10) as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS organization_quotas (
+                    organization_id TEXT NOT NULL,
+                    window_start INTEGER NOT NULL,
+                    request_count INTEGER NOT NULL,
+                    PRIMARY KEY (organization_id, window_start)
+                )
+                """
+            )
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT request_count FROM organization_quotas "
+                "WHERE organization_id=? AND window_start=?",
+                (organization_id, window_start),
+            ).fetchone()
+            request_count = (row[0] if row else 0) + 1
+            connection.execute(
+                """
+                INSERT INTO organization_quotas
+                    (organization_id, window_start, request_count)
+                VALUES (?, ?, ?)
+                ON CONFLICT(organization_id, window_start)
+                DO UPDATE SET request_count=excluded.request_count
+                """,
+                (organization_id, window_start, request_count),
+            )
+            connection.execute(
+                "DELETE FROM organization_quotas WHERE window_start < ?",
+                (window_start - window_seconds,),
+            )
+            connection.commit()
+        return request_count, request_count > max_requests

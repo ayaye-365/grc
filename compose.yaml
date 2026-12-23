@@ -13,6 +13,8 @@ services:
       LOCAL_DESTINATION_PROFILE: "local-compliance-demo"
       OPA_URL: "http://opa:8181"
       OUTBOX_DB_PATH: "/data/outbox.sqlite3"
+      MAX_REQUESTS_PER_WINDOW: "60"
+      QUOTA_WINDOW_SECONDS: "60"
     volumes:
       - gateway-data:/data
     depends_on:
@@ -22,6 +24,10 @@ services:
   opa:
     image: openpolicyagent/opa:1.6.0
     command: ["run", "--server", "--addr=0.0.0.0:8181", "/policies"]
+    networks:
+      default:
+        aliases:
+          - opa
     volumes:
       - ./policies:/policies:ro
     ports:
@@ -29,3 +35,7 @@ services:
 
 volumes:
   gateway-data:
+
+networks:
+  default:
+    internal: true

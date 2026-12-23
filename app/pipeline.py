@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import sqlite3
 import time
 import uuid
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from app.adapters import (
     Outbox,
     PresidioAdapter,
     PromptGuardAdapter,
+    QuotaCounter,
     ReferenceAdapter,
 )
 from app.auth import ServiceIdentity
@@ -72,6 +74,7 @@ class Pipeline:
         self.model = LocalModelAdapter(settings)
         self.references = ReferenceAdapter()
         self.outbox = Outbox(settings.outbox_path)
+        self.quota = QuotaCounter(settings.outbox_path)
 
     async def run(
         self,
@@ -100,6 +103,17 @@ class Pipeline:
             return await self._reject_and_trace(request, "POLICY_DENIED", policy_versions, None, False, event_control, started)
         if correlation_header and correlation_header != request.correlation_id:
             return await self._reject_and_trace(request, "POLICY_DENIED", policy_versions, None, False, event_control, started)
+        try:
+            _, quota_exceeded = self.quota.consume(
+                identity.organization_id,
+                self.settings.max_requests_per_window,
+                self.settings.quota_window_seconds,
+            )
+        except (OSError, sqlite3.Error):
+            return await self._reject_and_trace(request, "QUOTA_EXCEEDED", policy_versions, None, False, event_control, started)
+        event_control["quota"] = "EXCEEDED" if quota_exceeded else "WITHIN_LIMIT"
+        if quota_exceeded:
+            return await self._reject_and_trace(request, "QUOTA_EXCEEDED", policy_versions, None, False, event_control, started)
         if request.destination_profile != self.settings.allowed_destination:
             return await self._reject_and_trace(request, "DESTINATION_NOT_ALLOWED", policy_versions, None, False, event_control, started)
 
@@ -125,7 +139,7 @@ class Pipeline:
             "destination_profile": request.destination_profile,
             "classification_missing": classification_missing,
             "organization_mismatch": False,
-            "quota_exceeded": False,
+            "quota_exceeded": quota_exceeded,
             "sensitive_data": False,
             "masking_allowed": True,
             "injection_suspected": False,
