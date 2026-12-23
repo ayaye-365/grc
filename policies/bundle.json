@@ -1,0 +1,6 @@
+{
+  "schema": "1.0",
+  "platform_policy_version": "demo-platform-policy-v1",
+  "organization_policy_version": "demo-organization-policy-v1",
+  "synthetic": true
+}

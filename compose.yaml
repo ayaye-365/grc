@@ -1,0 +1,30 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DEMO_MODE: "true"
+      M2_SERVICE_TOKEN: "demo-m2-token"
+      M2_SERVICE_ORGANIZATION: "org-demo-001"
+      LOCAL_DESTINATION_PROFILE: "local-compliance-demo"
+      OUTBOX_DB_PATH: "/data/outbox.sqlite3"
+    volumes:
+      - gateway-data:/data
+    depends_on:
+      opa:
+        condition: service_started
+
+  opa:
+    image: openpolicyagent/opa:1.6.0
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "/policies"]
+    volumes:
+      - ./policies:/policies:ro
+    ports:
+      - "8181:8181"
+
+volumes:
+  gateway-data:

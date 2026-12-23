@@ -1,0 +1,11 @@
+{
+  "organization_id": "org-demo-001",
+  "service_token": "demo-m2-token",
+  "valid_control_ids": ["CTRL-DEMO-001", "CTRL-DEMO-002"],
+  "classifications": ["public", "internal", "confidentiel", "secret"],
+  "valid_references": [
+    {"control_id": "CTRL-DEMO-001", "organization_id": "org-demo-001", "version": "1"},
+    {"control_id": "CTRL-DEMO-002", "organization_id": "org-demo-001", "version": "1"}
+  ],
+  "synthetic": true
+}

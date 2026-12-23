@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0",
+  "request_id": "req-demo-001",
+  "correlation_id": "corr-demo-001",
+  "caller_module": "M2",
+  "organization_id": "org-demo-001",
+  "use_case": "compliance.analysis",
+  "mode": "sync",
+  "prompt_template_id": "m2-control-analysis",
+  "prompt_version": "1.0",
+  "input": {
+    "instruction": "Évaluer les éléments transmis au regard du contrôle demandé.",
+    "control_id": "CTRL-DEMO-001"
+  },
+  "evidence": [
+    {
+      "evidence_id": "EV-DEMO-001",
+      "document_version": "1",
+      "excerpt": "Texte synthétique de démonstration.",
+      "classification": "public"
+    }
+  ],
+  "destination_profile": "local-compliance-demo",
+  "response_schema": "compliance-finding-v1",
+  "timeout_ms": 30000
+}
