@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # MVP passerelle IA
 
 Ce dépôt contient une démonstration technique isolée du parcours M2. Les données sont synthétiques et l'adaptation externe doit être activée uniquement dans un environnement de démonstration.
@@ -55,3 +56,7 @@ Ces simulateurs sont réservés aux tests. Ils ne garantissent pas une détectio
 - Les classifications et références sont des fixtures synthétiques.
 - Le modèle local doit être fourni par une URL compatible HTTP.
 - Les 12 scénarios sont exécutables localement, sous réserve des dépendances réelles notées dans le rapport.
+=======
+# grc
+module 7
+>>>>>>> a90076c4edc875032001b642b182937c50a622e5
