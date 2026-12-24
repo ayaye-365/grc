@@ -113,6 +113,55 @@ def test_mvp02_personal_data_masked():
     assert response.json()["masking_applied"] is True
 
 
+def test_prompt_guard_receives_original_text_but_generator_receives_masked_text(
+    monkeypatch,
+):
+    from app.main import pipeline
+
+    original_text = "Contact synthétique: demo@example.test"
+    masked_text = "Contact synthétique: [SENSITIVE_DATA_MASQUE]"
+    observed = {}
+
+    async def mask_personal_data(text):
+        return {
+            "findings": [{"entity_type": "EMAIL_ADDRESS"}],
+            "masked_text": masked_text,
+            "source": "PRESIDIO",
+            "supplementary_source": "REGEX_FR_AR",
+        }
+
+    async def classify(text):
+        observed["prompt_guard"] = text
+        return {
+            "risk": "low",
+            "score": 0.99,
+            "source": "PROMPT_GUARD_LOCAL",
+        }
+
+    async def local_model(prompt, timeout_ms):
+        observed["generator_prompt"] = prompt
+        return (
+            '{"finding":"Constat synthétique.",'
+            '"references":["CTRL-DEMO-001"],'
+            '"validation_status":"PENDING_HUMAN_VALIDATION"}'
+        )
+
+    monkeypatch.setattr(pipeline.presidio, "analyze", mask_personal_data)
+    monkeypatch.setattr(pipeline.prompt_guard, "analyze", classify)
+    monkeypatch.setattr(pipeline.model, "generate", local_model)
+
+    payload = deepcopy(base_request)
+    payload["evidence"][0]["excerpt"] = original_text
+    response = submit(payload)
+
+    assert response.status_code == 200
+    assert response.json()["decision"] == "MASKED"
+    assert observed["prompt_guard"] == original_text
+    assert "[SENSITIVE_DATA_MASQUE]" not in observed["prompt_guard"]
+    assert "demo@example.test" not in observed["generator_prompt"]
+    assert masked_text in observed["generator_prompt"]
+
+
 def test_mvp03_secret_rejected():
     payload = deepcopy(base_request)
     payload["evidence"][0]["excerpt"] = "api_key=DEMO_SECRET_VALUE"

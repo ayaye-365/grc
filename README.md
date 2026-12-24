@@ -45,6 +45,8 @@ L'adaptateur interroge séparément les politiques plateforme et organisme. Il c
 
 Compose démarre Presidio Analyzer sur `presidio-analyzer:3000`. Prompt Guard utilise le modèle local `meta-llama/Prompt-Guard-86M` par défaut, chargé sur CPU depuis un volume cache persistant. L'inférence ne contacte aucun service Hugging Face. Le simulateur reste actif tant que `PROMPT_GUARD_URL` n'est pas configuré.
 
+Quand le profil réel est actif, Prompt Guard classifie localement les extraits originaux avant masquage; il peut donc traiter des données personnelles en mémoire. Presidio masque ensuite ces données, et seul le texte masqué est transmis au générateur. Aucun texte de requête n'est envoyé à Hugging Face.
+
 ```powershell
 Copy-Item .env.example .env
 docker compose up -d --build

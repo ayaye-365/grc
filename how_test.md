@@ -118,7 +118,7 @@ Démarrez ensuite le profil local :
 docker compose --profile real-model up -d --build
 ```
 
-Le téléchargement se fait dans un conteneur séparé et persiste dans un volume nommé. Le conteneur d'inférence monte ce volume en lecture seule, est en mode offline et n'a pas d'interface externe. Aucune entrée utilisateur n'est envoyée à Hugging Face.
+Le téléchargement se fait dans un conteneur séparé et persiste dans un volume nommé. Le conteneur d'inférence monte ce volume en lecture seule, est en mode offline et n'a pas d'interface externe. Aucune entrée utilisateur n'est envoyée à Hugging Face. Prompt Guard local analyse les extraits originaux avant masquage et peut donc traiter des données personnelles en mémoire; seul le texte masqué par Presidio est ensuite transmis au générateur.
 
 Repli non gated si le dépôt Meta ne peut pas être téléchargé : définir `PROMPT_GUARD_MODEL_ID=protectai/deberta-v3-base-prompt-injection-v2`, exécuter la commande de téléchargement ci-dessus (aucun token n'est utilisé pour ce modèle), puis recréer le profil réel. Ce modèle est anglais et son projet upstream est archivé.
 
@@ -132,6 +132,8 @@ docker compose exec -T gateway python -m pytest -q /tmp/test_acceptance.py
 docker compose exec -T gateway rm -f /tmp/test_acceptance.py
 ```
 Résultat vérifié avec `PROMPT_GUARD_URL` désactivé : `27 passed, 1 skipped, 1 warning in 2.51s` avec OPA et Presidio réels, Prompt Guard simulé. Le test local du modèle doit être exécuté après le téléchargement des poids; il ne fait aucun appel d'inférence externe.
+
+Avec Prompt Guard réel et la passerelle réglée pour classifier les extraits originaux, la suite complète a donné `31 passed, 1 failed` avec ProtectAI (faux positif sur une preuve contenant un email) et `26 passed, 6 failed` avec Meta (faux positifs sur le texte neutre court `Synthetic evidence.`). Ces limites sont documentées dans `RAPPORT_MVP.md`; le seuil de décision n'a pas été assoupli.
 
 ## Générateur Llama local (séparé de Prompt Guard)
 

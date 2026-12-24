@@ -188,7 +188,7 @@ class Pipeline:
             masked_text = evidence_text
 
         try:
-            injection = await self.prompt_guard.analyze(masked_text)
+            injection = await self.prompt_guard.analyze(evidence_text)
         except Exception:
             event_control["prompt_guard_source"] = "PROMPT_GUARD_ERROR"
             return await self._reject_and_trace(request, "PROMPT_INJECTION_SUSPECTED", policy_versions, None, sensitive, event_control, started)
