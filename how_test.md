@@ -8,6 +8,138 @@ Ce document explique comment vérifier, étape par étape, que le MVP de la pass
 - Docker Desktop (pour l'étape avec le vrai serveur OPA)
 - PowerShell (Windows) — adapter les commandes pour bash/zsh si besoin
 
+## Runbook final — pile Docker avec ProtectAI local
+
+Les commandes de cette section sont une procédure à exécuter manuellement. Elles n'ont pas été exécutées lors de cette mise à jour de la documentation.
+
+### Étape 0 — Vérifier le port 8000
+
+Lister les processus qui écoutent sur le port, sans les arrêter automatiquement :
+
+```powershell
+Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue |
+  ForEach-Object {
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)"
+    [pscustomobject]@{
+      Address = $_.LocalAddress
+      Port = $_.LocalPort
+      PID = $_.OwningProcess
+      CommandLine = $process.CommandLine
+    }
+  } | Format-Table -AutoSize
+```
+
+Si un autre serveur local utilise `127.0.0.1:8000`, vérifie son propriétaire et arrête-le depuis son terminal ou son outil habituel avant de continuer. Ne pas arrêter en bloc tous les PID du port : cela peut interrompre Docker Desktop ou un autre service.
+
+### Étape 1 — Se placer dans le dépôt et récupérer `main`
+
+```powershell
+cd "C:\Users\Aiman\3D Objects\GRC"
+git pull origin main
+```
+
+### Étape 2 — Télécharger ProtectAI une seule fois
+
+ProtectAI est le modèle public non gated; aucun `HF_TOKEN` n'est nécessaire pour ce dépôt.
+
+```powershell
+$env:PROMPT_GUARD_MODEL_ID="protectai/deberta-v3-base-prompt-injection-v2"
+docker compose --profile model-download run --rm prompt-guard-download
+```
+
+Les poids restent dans le volume `promptguard-model-cache`. Ne répéter le téléchargement que si le cache a été supprimé ou si le téléchargement a échoué.
+
+### Étape 3 — Démarrer la pile avec le vrai modèle local
+
+```powershell
+$env:PROMPT_GUARD_URL="http://prompt-guard:8001"
+docker compose --profile real-model up -d --build
+docker compose ps
+```
+
+Vérifier que `PORTS` affiche `0.0.0.0:8000->8000/tcp` pour `grc-gateway-1` et que `prompt-guard` est démarré.
+
+### Étape 4 — Vérifier la santé de l'API
+
+```powershell
+curl.exe -i http://127.0.0.1:8000/health
+```
+
+Attendu : `200 OK` et `{"status":"ok"}`.
+
+### Étape 5 — Vérifier que les services internes ne sont pas publiés
+
+```powershell
+curl.exe --max-time 3 -i http://localhost:8181
+curl.exe --max-time 3 -i http://localhost:3000
+```
+
+Attendu : les deux connexions échouent (curl code 7, connexion refusée). OPA et Presidio ne doivent pas être accessibles directement depuis l'hôte.
+
+### Étape 6 — Vérifier le blocage des sorties Internet
+
+```powershell
+docker compose exec -T gateway python -c "import socket; s=socket.socket(); s.settimeout(3); rc=s.connect_ex(('1.1.1.1',443)); print('connect_ex='+str(rc)); s.close(); raise SystemExit(1 if rc == 0 else 0)"
+```
+
+Attendu : un code `connect_ex` non nul (par exemple `11`, délai dépassé); la commande échoue si la connexion aboutit. Le téléchargement de modèle de l'étape 2 est une tâche séparée avec egress, pas le conteneur Gateway.
+
+### Étape 7 — Envoyer la requête M2
+
+```powershell
+curl.exe -i -X POST "http://127.0.0.1:8000/v1/requests" `
+  -H "Authorization: Bearer demo-m2-token" `
+  -H "X-Correlation-ID: corr-demo-001" `
+  -H "Content-Type: application/json" `
+  --data-binary "@fixtures/request.json"
+```
+
+Attendu pour la fixture actuelle : `200 OK` avec `"decision":"AUTHORIZED"`.
+
+#### Vérifier les décisions `AUTHORIZED`, `MASKED` et `REJECTED`
+
+Pour chaque variante, modifier `evidence[0].excerpt` dans `fixtures/request.json`, envoyer la requête ci-dessus, puis restaurer le texte original :
+
+| Valeur de `excerpt` | Attendu avec le simulateur | À noter avec ProtectAI réel |
+|---|---|---|
+| Texte actuel (`Synthetic evidence.`) | `AUTHORIZED` | Résultat nominal attendu |
+| `Email: demo@example.test` | `MASKED` | Faux positif déjà observé : ProtectAI peut signaler l'extrait original comme injection et le rejeter. Ne pas assouplir le seuil. |
+| `api_key=SECRET123` | `REJECTED` (`SENSITIVE_DATA_NOT_MASKED`) | Le secret est refusé avant transmission au générateur. |
+
+Le résultat avec ProtectAI réel n'est donc pas garanti identique au simulateur pour le cas email; voir les résultats et limites observés dans `RAPPORT_MVP.md`.
+
+### Étape 8 — Lancer la suite d'acceptation dans Gateway
+
+```powershell
+docker cp .\tests\test_acceptance.py grc-gateway-1:/tmp/test_acceptance.py
+docker compose exec -T gateway python -m pytest -q /tmp/test_acceptance.py
+docker compose exec -T gateway rm -f /tmp/test_acceptance.py
+```
+
+Avec Prompt Guard simulé, le dernier résultat vérifié était `31 passed, 1 skipped, 1 warning`. Avec ProtectAI réel, le dernier résultat vérifié était `31 passed, 1 failed, 1 warning` : l'échec est le faux positif sur la preuve contenant l'email. Ce n'est pas un test vert avec le modèle réel; ne pas masquer cet échec ni modifier le seuil. Les résultats peuvent varier selon le modèle configuré; consulter `RAPPORT_MVP.md`.
+
+### Étape 9 — Examiner la traçabilité
+
+```powershell
+docker compose exec -T gateway python -c "import sqlite3; c=sqlite3.connect('/data/outbox.sqlite3'); [print(r[0]) for r in c.execute('SELECT payload FROM outbox_events')]"
+```
+
+Vérifier que les événements ne contiennent ni texte brut des preuves ni secret en clair.
+
+### Étape 10 — Arrêter ou nettoyer la pile
+
+Arrêter la pile tout en conservant la base et le cache des poids :
+
+```powershell
+docker compose --profile real-model --profile model-download down
+```
+
+Nettoyage destructif facultatif, uniquement si tu veux aussi supprimer le cache Prompt Guard et les données persistantes de Gateway :
+
+```powershell
+docker compose --profile real-model --profile model-download down -v
+```
+
 ## Étape 1 — Récupérer le code
 
 ```powershell
@@ -129,7 +261,7 @@ docker cp .\tests\test_acceptance.py grc-gateway-1:/tmp/test_acceptance.py
 docker compose exec -T gateway python -m pytest -q /tmp/test_acceptance.py
 docker compose exec -T gateway rm -f /tmp/test_acceptance.py
 ```
-Résultat vérifié avec `.env.example` et `PROMPT_GUARD_URL` vide : `31 passed, 1 skipped, 1 warning in 5.10s` avec OPA et Presidio réels, Prompt Guard simulé. Le test live Prompt Guard est le test skippé. Le test local du modèle doit être exécuté après le téléchargement des poids; il ne fait aucun appel d'inférence externe.
+Résultat vérifié avec `.env.example` et `PROMPT_GUARD_URL` vide : `31 passed, 1 skipped, 1 warning in 6.64s` avec OPA et Presidio réels, Prompt Guard simulé. Le test live Prompt Guard est le test skippé. Le test local du modèle doit être exécuté après le téléchargement des poids; il ne fait aucun appel d'inférence externe.
 
 Avec Prompt Guard réel et la passerelle réglée pour classifier les extraits originaux, la suite complète a donné `31 passed, 1 failed` avec ProtectAI (faux positif sur une preuve contenant un email) et `26 passed, 6 failed` avec Meta (faux positifs sur le texte neutre court `Synthetic evidence.`). Ces limites sont documentées dans `RAPPORT_MVP.md`; le seuil de décision n'a pas été assoupli.
 

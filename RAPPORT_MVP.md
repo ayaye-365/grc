@@ -41,9 +41,17 @@
 | Gateway vers Prompt Guard sur le réseau interne | **HTTP 200** sur `/health` |
 | Gateway vers `1.1.1.1:443` | **Bloqué** : tentative TCP expirée; chaîne `OUTPUT` par défaut `DROP` |
 | Processus Uvicorn | UID `10001`, `CapEff=0` après installation du pare-feu |
-| Suite d'acceptation standard dans Compose | **31 passed, 1 skipped, 1 warning in 5.10s** |
+| Suite d'acceptation standard dans Compose | **31 passed, 1 skipped, 1 warning in 6.64s** |
 
 Le test skippé est l'intégration live Prompt Guard : avec `.env.example`, `PROMPT_GUARD_URL` reste vide et le simulateur est utilisé; OPA et Presidio réels restent joignables. Avec l'URL du vrai Meta Prompt Guard explicitement injectée, la suite donne **26 passed, 6 failed, 1 warning in 11.70s** à cause des faux positifs déjà documentés; les échecs ne sont pas causés par le réseau. Le profil de téléchargement de modèles reste une tâche d'approvisionnement explicitement lancée et séparée, avec accès egress temporaire.
+
+## Diagnostic du 404 observé sur le port hôte
+
+Le 24 décembre 2026, les requêtes vers `127.0.0.1:8000` ont toutes reçu un 404 Uvicorn, pas seulement les POST. La cause était une collision locale sur Windows : un autre processus `python.exe -m uvicorn app:app --host 127.0.0.1 --port 8000` (PID observé 1364) écoutait déjà sur l'adresse loopback IPv4 et répondait à la place du port publié par Docker. Le mapping Docker Desktop `0.0.0.0:8000:8000` était bien actif.
+
+Le chemin Docker Desktop via `[::1]:8000` a donné les codes attendus, également observés depuis l'intérieur du conteneur : `GET /health` 200, `GET /v1/requests` 405, `POST /health` 405 et `POST /v1/requests` avec `fixtures/request.json` 200 `AUTHORIZED`. La chaîne `INPUT` de Gateway autorise le port TCP 8000; le pare-feu iptables filtre les paquets/raccords réseau, pas les méthodes HTTP ni le contenu JSON; aucun helper conntrack HTTP n'est nécessaire. Le succès du POST complet sur le chemin Docker écarte ici un blocage du corps HTTP ou un problème MTU pour cette fixture.
+
+Après identification, le processus Uvicorn local concurrent a été arrêté avec autorisation; la répétition des quatre requêtes sur `127.0.0.1:8000` a alors retourné 200, 405, 405 et 200 `AUTHORIZED`. Aucun changement au Compose ou au pare-feu n'a été nécessaire : la politique de sortie reste `DROP`.
 
 Intégrations réelles ajoutées:
 
@@ -121,4 +129,4 @@ docker compose --profile real-model --env-file .env.example exec -T -e PROMPT_GU
 docker compose --profile real-model --env-file .env.example exec -T gateway rm -f /tmp/test_acceptance.py
 ```
 
-Après correction réseau et analyse des extraits originaux, ProtectAI a donné **31 passed, 1 failed, 1 warning in 12.17s** et Meta **26 passed, 6 failed, 1 warning in 11.70s**. Les faux positifs sont détaillés ci-dessus et aucun seuil n'a été relâché. La suite standard avec `.env.example` (Prompt Guard simulé, OPA et Presidio réels) donne **31 passed, 1 skipped, 1 warning in 5.10s**; le test skippé est l'intégration live Prompt Guard. Les erreurs historiques 403/402 concernaient l'ancien chemin Inference Providers, supprimé depuis. Le profil ponctuel de téléchargement des poids rejoint un réseau egress explicitement, mais n'est pas actif pendant le service normal et ne reçoit aucune donnée de requête.
+Après correction réseau et analyse des extraits originaux, ProtectAI a donné **31 passed, 1 failed, 1 warning in 12.17s** et Meta **26 passed, 6 failed, 1 warning in 11.70s**. Les faux positifs sont détaillés ci-dessus et aucun seuil n'a été relâché. La dernière suite standard avec `.env.example` (Prompt Guard simulé, OPA et Presidio réels) donne **31 passed, 1 skipped, 1 warning in 6.64s**; le test skippé est l'intégration live Prompt Guard. Les erreurs historiques 403/402 concernaient l'ancien chemin Inference Providers, supprimé depuis. Le profil ponctuel de téléchargement des poids rejoint un réseau egress explicitement, mais n'est pas actif pendant le service normal et ne reçoit aucune donnée de requête.
