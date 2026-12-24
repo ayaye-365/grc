@@ -24,19 +24,17 @@ Sans les URL réelles, les composants utilisent leurs simulateurs locaux et les 
 ## Démarrage avec OPA
 
 Compose configure la passerelle avec `OPA_URL=http://opa:8181` et démarre le serveur OPA avec les politiques Rego du dossier `policies/`.
-La passerelle et OPA sont attachés au réseau Compose `default` déclaré `internal: true`, sans route de sortie vers les réseaux externes. Les ports publiés permettent l'accès entrant depuis l'hôte, mais ne donnent pas aux conteneurs un accès sortant aux fournisseurs IA.
+Compose sépare l'accès hôte et les services internes. OPA, Presidio et Prompt Guard sont uniquement sur `internal-services` (`internal: true`) et n'ont aucun port publié. La passerelle est aussi reliée à `host-access` pour publier son port 8000; son pare-feu iptables bloque les nouvelles connexions sortantes hors du CIDR interne et DNS local, et autorise les réponses aux connexions entrantes déjà établies. L'entrypoint retire ensuite `NET_ADMIN` et lance Uvicorn sans privilèges root. Ainsi l'hôte peut joindre la passerelle, mais pas les services internes, et la passerelle ne peut pas initier une connexion Internet.
 
 ```powershell
 docker compose up -d --build
 docker compose ps
 ```
 
-Vérification de la politique plateforme depuis PowerShell :
+Vérification de la politique plateforme depuis le réseau interne, via le conteneur gateway (OPA n'est pas publié sur l'hôte) :
 
 ```powershell
-curl.exe -sS -X POST http://localhost:8181/v1/data/mvp/platform/decision `
-  -H "Content-Type: application/json" `
-  -d '{"input":{"use_case":"compliance.analysis","destination_profile":"local-compliance-demo","organization_mismatch":false,"quota_exceeded":false,"classification_missing":false}}'
+docker compose exec -T gateway python -c "import httpx; r=httpx.post('http://opa:8181/v1/data/mvp/platform/decision',json={'input':{'use_case':'compliance.analysis','destination_profile':'local-compliance-demo','organization_mismatch':False,'quota_exceeded':False,'classification_missing':False}}); print(r.status_code,r.json())"
 ```
 
 L'adaptateur interroge séparément les politiques plateforme et organisme. Il combine leurs décisions selon l'ordre `REJECTED > MASKED > AUTHORIZED`. L'événement conserve la source `OPA`, `SIMULATOR`, `OPA_ERROR` ou `NOT_USED`.
@@ -87,6 +85,16 @@ Relance le téléchargement avec le même service ponctuel, puis recrée le prof
 
 ## Appel API
 
+L'API est publiée sur toutes les interfaces de l'hôte au port 8000 (`0.0.0.0:8000`). Le contrôle `/health` doit répondre depuis PowerShell; les ports OPA et Presidio restent inaccessibles depuis l'hôte :
+
+```powershell
+curl.exe -i http://localhost:8000/health
+curl.exe --max-time 3 http://localhost:8181
+curl.exe --max-time 3 http://localhost:3000
+```
+
+Le premier appel doit répondre HTTP 200; les deux suivants doivent échouer à la connexion.
+
 ```powershell
 $body = Get-Content -Raw .\fixtures\request.json
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/v1/requests" -Method Post -Headers @{
@@ -121,7 +129,7 @@ Le compteur SQLite est partagé par organisme et par fenêtre fixe. Chaque requ�
 
 ## Appels directs aux fournisseurs (MVP-12)
 
-Le schéma de requête rejette les champs explicites d'URL de fournisseur/modèle et de credentials (par exemple `provider_url`, `model_url`, `api_key` ou `secret_key`); le SDK ne contient pas de clé fournisseur. Gateway, OPA, Presidio et le service d'inférence Prompt Guard restent sur le réseau `internal: true`. Le service de téléchargement séparé n'est démarré que pour récupérer les fichiers du modèle; aucune donnée de requête ne lui est envoyée.
+Le schéma de requête rejette les champs explicites d'URL de fournisseur/modèle et de credentials (par exemple `provider_url`, `model_url`, `api_key` ou `secret_key`); le SDK ne contient pas de clé fournisseur. OPA, Presidio et Prompt Guard restent sur `internal-services`, sans ports publiés. La passerelle est multiréseau uniquement pour recevoir le trafic hôte sur 8000 et joindre les services internes; son pare-feu limite les sorties au CIDR interne, au DNS Docker et aux réponses établies. `NET_ADMIN` n'est accordé qu'à l'entrypoint, puis supprimé avant le lancement d'Uvicorn. Le profil de téléchargement de modèles est une tâche ponctuelle séparée avec egress; il ne reçoit aucune donnée de requête.
 
 M2 n'est pas un service de ce fichier Compose. S'il s'exécute hors de ce réseau, Compose ne contrôle pas ses sorties : l'hôte ou le réseau de déploiement doit alors appliquer sa propre règle de sortie restrictive. Le MVP ne prétend pas avoir testé une tentative d'accès direct depuis un processus M2 absent.
 

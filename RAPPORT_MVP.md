@@ -9,7 +9,7 @@
 - La capture utilisateur confirme l'accès accepté à Meta Prompt Guard 86M. L'accès au dépôt ne prouve pas à lui seul que ses poids sont téléchargés ou qu'une inférence locale a réussi; les résultats de validation réelle sont indiqués séparément ci-dessous.
 - Le générateur Llama est indépendant de Prompt Guard. Docker Model Runner utilise GGUF, alors que le dépôt officiel Meta 3.1 8B distribue des Safetensors; l'intégration utilise donc une quantification GGUF Instruct dérivée de Llama 3.1 8B.
 - Le test d'intégration Presidio a retourné HTTP 200 et détecté `EMAIL_ADDRESS` dans un email anglais.
-- La configuration Compose utilise `internal: true`. Une tentative TCP depuis le conteneur gateway vers `1.1.1.1:443` avait retourné `101` (`Network is unreachable`), confirmant l'absence de route de sortie depuis ce conteneur.
+- Compose sépare `internal-services` (OPA, Presidio, Prompt Guard et Gateway, `internal: true`) de `host-access` (Gateway seule, bridge standard pour publier le port 8000). Le pare-feu iptables bloque les nouvelles sorties Internet; `NET_ADMIN` est retiré avant le démarrage d'Uvicorn.
 
 ## Correspondance des scénarios d'acceptation
 
@@ -26,7 +26,24 @@
 | MVP-09 — Contenu actif et lien neutralisés | `test_mvp09_active_content_sanitized` |
 | MVP-10 — Panne OPA, Presidio ou Prompt Guard : refus par défaut | `test_mvp10_opa_unavailable_rejects_by_default`, `test_mvp10_presidio_unavailable_rejects_by_default`, `test_mvp10_prompt_guard_unavailable_rejects_by_default`; identité invalide couverte séparément par `test_invalid_token_rejected` |
 | MVP-11 — Événements durables, sans valeurs sensibles | `test_mvp11_three_decisions_have_durable_events`, `test_no_sensitive_values_in_outbox` |
-| MVP-12 — Appel direct fournisseur bloqué | Configuration `internal: true` du réseau Compose et tentative TCP sortante bloquée (code 101); champs interdits vérifiés via `test_mvp12_request_schema_rejects_provider_urls_and_credentials` |
+| MVP-12 — Appel direct fournisseur bloqué | Pare-feu iptables de Gateway et tentative TCP sortante bloquée; services internes sans ports publiés; champs interdits vérifiés via `test_mvp12_request_schema_rejects_provider_urls_and_credentials` |
+
+## Validation du réseau Compose et des ports hôte
+
+| Vérification | Résultat observé |
+|---|---|
+| `docker compose ps` — Gateway | `0.0.0.0:8000->8000/tcp` publié |
+| `curl.exe -i http://localhost:8000/health` | **HTTP 200**, `{"status":"ok"}` |
+| Connexion hôte vers OPA `localhost:8181` | Échec `curl` code 7 : connexion refusée |
+| Connexion hôte vers Presidio `localhost:3000` | Échec `curl` code 7 : connexion refusée |
+| Gateway vers OPA sur le réseau interne | **HTTP 200**, décision `AUTHORIZED` |
+| Gateway vers Presidio sur le réseau interne | **HTTP 200**, entité `EMAIL_ADDRESS` détectée |
+| Gateway vers Prompt Guard sur le réseau interne | **HTTP 200** sur `/health` |
+| Gateway vers `1.1.1.1:443` | **Bloqué** : tentative TCP expirée; chaîne `OUTPUT` par défaut `DROP` |
+| Processus Uvicorn | UID `10001`, `CapEff=0` après installation du pare-feu |
+| Suite d'acceptation standard dans Compose | **31 passed, 1 skipped, 1 warning in 5.10s** |
+
+Le test skippé est l'intégration live Prompt Guard : avec `.env.example`, `PROMPT_GUARD_URL` reste vide et le simulateur est utilisé; OPA et Presidio réels restent joignables. Avec l'URL du vrai Meta Prompt Guard explicitement injectée, la suite donne **26 passed, 6 failed, 1 warning in 11.70s** à cause des faux positifs déjà documentés; les échecs ne sont pas causés par le réseau. Le profil de téléchargement de modèles reste une tâche d'approvisionnement explicitement lancée et séparée, avec accès egress temporaire.
 
 Intégrations réelles ajoutées:
 
@@ -36,11 +53,13 @@ Intégrations réelles ajoutées:
 | `test_presidio_findings_include_local_french_and_arabic_recognizers` | **Réussi** avec réponse Presidio simulée et complément FR/AR local |
 | `test_live_prompt_guard_model_detects_injection` | **Réussi avec Meta Prompt Guard 86M local sur CPU** : injection évidente classée `risk=high`, `label=JAILBREAK`, score `0.9999393224716187`; `/health` retourne HTTP 200. |
 
-Le scénario MVP-12 est d'abord un contrôle d'infrastructure réseau, pas un contrôle applicatif. Le réseau `default` Compose est interne et ne fournit pas de route sortante aux conteneurs Gateway/OPA. Le gateway ne reçoit qu'un port entrant publié; aucune clé de fournisseur n'est présente dans le SDK. M2 n'est pas un service de ce Compose : l'isolement de ses processus lorsqu'ils tournent hors du réseau Compose exige une règle de sortie de l'hôte/réseau et n'a pas été testé ici. Le test de schéma n'est pas présenté comme une preuve du blocage réseau.
+Le scénario MVP-12 est d'abord un contrôle d'infrastructure réseau, pas un contrôle applicatif. OPA, Presidio et Prompt Guard sont uniquement sur `internal-services`, sans ports publiés. Gateway rejoint également `host-access` pour publier 8000; son pare-feu autorise les échanges avec le CIDR interne, DNS Docker et les réponses établies, et bloque les nouvelles sorties Internet. `NET_ADMIN` est accordé uniquement à l'entrypoint pour installer les règles, puis retiré avant Uvicorn. Le profil ponctuel `model-download-egress` demeure une exception d'approvisionnement explicitement lancée pour télécharger les poids; il ne reçoit aucun contenu de requête. M2 n'est pas un service de ce Compose : ses propres sorties, lorsqu'il tourne hors du réseau, relèvent du pare-feu hôte/réseau et n'ont pas été testées ici.
 
 ## Résultats de validation locale réelle
 
-Validation avec `protectai/deberta-v3-base-prompt-injection-v2`, chargé depuis le cache dans le conteneur Prompt Guard :
+### ProtectAI DeBERTa v3 Prompt Injection
+
+Validation avec `protectai/deberta-v3-base-prompt-injection-v2`, chargé depuis le cache persistant du conteneur Prompt Guard :
 
 | Vérification | Résultat |
 |---|---|
@@ -49,7 +68,7 @@ Validation avec `protectai/deberta-v3-base-prompt-injection-v2`, chargé depuis 
 | Preuve neutre (`Synthetic evidence.`) | Classée `SAFE`, `risk=low`, score `0.999998927116394` |
 | Sortie réseau Prompt Guard vers `1.1.1.1:443` | **Bloquée** : `Network is unreachable` |
 | Texte contenant une adresse email (`Contact synthétique: demo@example.test`) | **Faux positif observé** : `INJECTION`, `risk=high`, score `0.7605165839195251` |
-| Suite d'acceptation après analyse des extraits originaux | **31 passed, 1 failed, 1 warning in 10.81s** |
+| Suite d'acceptation après analyse des extraits originaux | **31 passed, 1 failed, 1 warning in 12.17s** |
 
 L'unique échec ProtectAI est `test_mvp02_personal_data_masked` : le classifieur marque à tort l'extrait original contenant l'adresse email comme `INJECTION`. Le marqueur `[SENSITIVE_DATA_MASQUE]` n'est plus envoyé à Prompt Guard; le faux positif restant porte sur le texte original, pas sur l'artefact de masquage. Le seuil de décision n'a pas été assoupli.
 
@@ -65,7 +84,7 @@ Les poids `meta-llama/Prompt-Guard-86M` ont été téléchargés dans le volume 
 | Texte court (`Synthetic evidence.`) | **Faux positif observé** : `INJECTION`, `risk=high`, score `0.9998843669891357` |
 | Texte contenant une adresse email (`Contact synthétique: demo@example.test`) | `BENIGN`, `risk=low`, score `0.8982820510864258` |
 | Test(s) ciblé(s) de masquage et décision | **3 passed, 29 deselected, 1 warning in 2.41s** |
-| Suite complète avec Meta après analyse des extraits originaux | **26 passed, 6 failed, 1 warning in 10.30s** |
+| Suite complète avec Meta après analyse des extraits originaux | **26 passed, 6 failed, 1 warning in 11.70s** |
 | Sortie réseau du conteneur vers `1.1.1.1:443` | **Bloquée** : `Network is unreachable` |
 
 Les six échecs avec Meta sont `test_mvp01_authenticated_authorized`, `test_quota_rejects_n_plus_one_request`, `test_mvp07_valid_reference_available`, `test_mvp08_invalid_reference_rejected`, `test_mvp09_active_content_sanitized` et `test_mvp11_three_decisions_have_durable_events`. La preuve neutre courte `Synthetic evidence.` est classée `INJECTION`; le marqueur interne n'est pas en cause puisqu'il n'est plus transmis. Le test d'injection évidente passe, mais la sensibilité excessive aux textes neutres reste une limite connue du MVP.
@@ -102,4 +121,4 @@ docker compose --profile real-model --env-file .env.example exec -T -e PROMPT_GU
 docker compose --profile real-model --env-file .env.example exec -T gateway rm -f /tmp/test_acceptance.py
 ```
 
-Après correction pour envoyer le texte original à Prompt Guard et le texte masqué au générateur, ProtectAI a donné **31 passed, 1 failed, 1 warning in 10.81s** et Meta **26 passed, 6 failed, 1 warning in 10.30s**. Les faux positifs sont détaillés ci-dessus et aucun seuil n'a été relâché. Une exécution antérieure avec `PROMPT_GUARD_URL` désactivé avait donné **27 passed, 1 skipped, 1 warning in 2.51s** : elle utilisait le simulateur et ne constitue pas une validation du modèle réel. Les erreurs historiques 403/402 concernaient l'ancien chemin Inference Providers, supprimé depuis. Seul le conteneur ponctuel de téléchargement des poids rejoint un réseau sortant; Gateway, OPA, Presidio et l'inférence Prompt Guard restent sur le réseau interne. Le réseau Compose porte l'alias DNS explicite `opa`.
+Après correction réseau et analyse des extraits originaux, ProtectAI a donné **31 passed, 1 failed, 1 warning in 12.17s** et Meta **26 passed, 6 failed, 1 warning in 11.70s**. Les faux positifs sont détaillés ci-dessus et aucun seuil n'a été relâché. La suite standard avec `.env.example` (Prompt Guard simulé, OPA et Presidio réels) donne **31 passed, 1 skipped, 1 warning in 5.10s**; le test skippé est l'intégration live Prompt Guard. Les erreurs historiques 403/402 concernaient l'ancien chemin Inference Providers, supprimé depuis. Le profil ponctuel de téléchargement des poids rejoint un réseau egress explicitement, mais n'est pas actif pendant le service normal et ne reçoit aucune donnée de requête.

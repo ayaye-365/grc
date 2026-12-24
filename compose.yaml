@@ -3,6 +3,16 @@ services:
     build: .
     ports:
       - "8000:8000"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - SETUID
+      - SETGID
+      - SETPCAP
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
     environment:
       DEMO_MODE: "true"
       M2_SERVICE_TOKEN: "demo-m2-token"
@@ -14,11 +24,15 @@ services:
       OPA_URL: "http://opa:8181"
       PRESIDIO_ANALYZER_URL: "http://presidio-analyzer:3000"
       PROMPT_GUARD_URL: ${PROMPT_GUARD_URL:-}
+      GATEWAY_INTERNAL_CIDR: "172.30.250.0/24"
       OUTBOX_DB_PATH: "/data/outbox.sqlite3"
       MAX_REQUESTS_PER_WINDOW: "60"
       QUOTA_WINDOW_SECONDS: "60"
     volumes:
       - gateway-data:/data
+    networks:
+      - internal-services
+      - host-access
     depends_on:
       opa:
         condition: service_started
@@ -29,22 +43,20 @@ services:
     image: openpolicyagent/opa:1.6.0
     command: ["run", "--server", "--addr=0.0.0.0:8181", "/policies"]
     networks:
-      default:
+      internal-services:
         aliases:
           - opa
     volumes:
       - ./policies:/policies:ro
-    ports:
-      - "8181:8181"
+    expose:
+      - "8181"
 
   presidio-analyzer:
     image: mcr.microsoft.com/presidio-analyzer:latest
     expose:
       - "3000"
-    ports:
-      - "3000:3000"
     networks:
-      default:
+      internal-services:
         aliases:
           - presidio-analyzer
 
@@ -61,7 +73,7 @@ services:
     volumes:
       - promptguard-model-cache:/models/hub:ro
     networks:
-      - default
+      - internal-services
 
   prompt-guard-download:
     profiles: ["model-download"]
@@ -82,7 +94,16 @@ volumes:
   promptguard-model-cache:
 
 networks:
-  default:
+  internal-services:
+    name: grc_internal-services
     internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24
+  host-access:
+    name: grc_host-access
+    driver: bridge
+    enable_ipv6: false
   model-download-egress:
     driver: bridge

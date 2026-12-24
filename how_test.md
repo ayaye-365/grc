@@ -87,24 +87,22 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Vérifier qu'OPA répond réellement :
+Vérifier qu'OPA répond réellement depuis le réseau interne via le gateway (son port n'est pas publié sur l'hôte) :
 
 ```powershell
-curl.exe -sS -X POST http://localhost:8181/v1/data/mvp/platform/decision `
-  -H "Content-Type: application/json" `
-  -d '{"input":{"use_case":"compliance.analysis","destination_profile":"local-compliance-demo","organization_mismatch":false,"quota_exceeded":false,"classification_missing":false}}'
+docker compose exec -T gateway python -c "import httpx; r=httpx.post('http://opa:8181/v1/data/mvp/platform/decision',json={'input':{'use_case':'compliance.analysis','destination_profile':'local-compliance-demo','organization_mismatch':False,'quota_exceeded':False,'classification_missing':False}}); print(r.status_code,r.json())"
 ```
 Résultat attendu : `{"result":"AUTHORIZED"}`
 
-Vérifier Presidio avec l'email anglais :
+Vérifier Presidio depuis le réseau interne via gateway avec l'email anglais :
 
 ```powershell
-curl.exe -sS -X POST http://localhost:3000/analyze `
-  -H "Content-Type: application/json" `
-  -d '{"text":"Contact audit-team@example.com for synthetic details.","language":"en"}'
+docker compose exec -T gateway python -c "import httpx; r=httpx.post('http://presidio-analyzer:3000/analyze',json={'text':'Contact audit-team@example.com for synthetic details.','language':'en'}); print(r.status_code,r.json())"
 ```
 
 Le résultat doit contenir `"entity_type":"EMAIL_ADDRESS"`.
+
+Depuis l'hôte, `curl.exe http://localhost:8000/health` doit répondre HTTP 200, tandis que `curl.exe http://localhost:8181` et `curl.exe http://localhost:3000` doivent échouer : seuls les ports de la passerelle sont publiés.
 
 Prompt Guard est exécuté localement. Pour le modèle Meta gated, acceptez les conditions HF et ajoutez un token de lecture à `.env`. Le token sert seulement à télécharger les poids, pas à l'inférence. Ajoutez aussi `PROMPT_GUARD_URL=http://prompt-guard:8001`, puis récupérez les poids une seule fois :
 
@@ -131,9 +129,11 @@ docker cp .\tests\test_acceptance.py grc-gateway-1:/tmp/test_acceptance.py
 docker compose exec -T gateway python -m pytest -q /tmp/test_acceptance.py
 docker compose exec -T gateway rm -f /tmp/test_acceptance.py
 ```
-Résultat vérifié avec `PROMPT_GUARD_URL` désactivé : `27 passed, 1 skipped, 1 warning in 2.51s` avec OPA et Presidio réels, Prompt Guard simulé. Le test local du modèle doit être exécuté après le téléchargement des poids; il ne fait aucun appel d'inférence externe.
+Résultat vérifié avec `.env.example` et `PROMPT_GUARD_URL` vide : `31 passed, 1 skipped, 1 warning in 5.10s` avec OPA et Presidio réels, Prompt Guard simulé. Le test live Prompt Guard est le test skippé. Le test local du modèle doit être exécuté après le téléchargement des poids; il ne fait aucun appel d'inférence externe.
 
 Avec Prompt Guard réel et la passerelle réglée pour classifier les extraits originaux, la suite complète a donné `31 passed, 1 failed` avec ProtectAI (faux positif sur une preuve contenant un email) et `26 passed, 6 failed` avec Meta (faux positifs sur le texte neutre court `Synthetic evidence.`). Ces limites sont documentées dans `RAPPORT_MVP.md`; le seuil de décision n'a pas été assoupli.
+
+Le test de sortie internet doit échouer depuis le conteneur gateway; son pare-feu bloque les nouvelles connexions sortantes et Uvicorn s'exécute en UID 10001 sans capabilities. Depuis l'hôte, `localhost:8000/health` répond 200 alors que `localhost:8181` et `localhost:3000` refusent la connexion.
 
 ## Générateur Llama local (séparé de Prompt Guard)
 
@@ -163,7 +163,7 @@ Puis redémarre la passerelle avec `docker compose up -d --build gateway`. Le mo
 ```powershell
 docker compose exec gateway python -c "import socket; socket.create_connection(('1.1.1.1',443), timeout=3)"
 ```
-Résultat attendu : échec avec une erreur réseau (ex. `Network is unreachable`), confirmant que le conteneur n'a aucune route sortante vers l'extérieur.
+Résultat attendu : échec de connexion (route sans egress via le pare-feu iptables de la passerelle). Le pare-feu autorise seulement le trafic vers le CIDR interne et les réponses aux connexions entrantes établies; Uvicorn démarre après retrait de `NET_ADMIN`.
 
 ## Étape 6 — Nettoyer l'environnement
 
