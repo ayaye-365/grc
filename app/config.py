@@ -14,6 +14,7 @@ class Settings:
     prompt_guard_url: str | None
     model_url: str | None
     model_name: str
+    model_api: str
     journal_url: str | None
     outbox_path: Path
     max_requests_per_window: int
@@ -40,6 +41,7 @@ def get_settings() -> Settings:
         prompt_guard_url=os.getenv("PROMPT_GUARD_URL") or None,
         model_url=os.getenv("LOCAL_MODEL_URL") or None,
         model_name=os.getenv("LOCAL_MODEL_NAME", "local-compliance-model"),
+        model_api=os.getenv("LOCAL_MODEL_API", "ollama").lower(),
         journal_url=os.getenv("JOURNAL_URL") or None,
         outbox_path=Path(os.getenv("OUTBOX_DB_PATH", "data/outbox.sqlite3")),
         max_requests_per_window=_positive_int("MAX_REQUESTS_PER_WINDOW", 60),

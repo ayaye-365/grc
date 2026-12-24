@@ -10,16 +10,75 @@ import httpx
 from app.config import Settings
 
 
-def _masked_excerpt(text: str) -> str:
-    text = re.sub(
-        r"\b[\w.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b",
-        "[EMAIL_MASQUE]",
-        text,
+def _regex_findings(text: str) -> list[dict[str, Any]]:
+    patterns = (
+        (
+            "EMAIL_ADDRESS",
+            re.compile(r"\b[\w.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b"),
+        ),
+        ("FINANCIAL_OR_ID", re.compile(r"\b\d{10,16}\b")),
+        (
+            "SECRET",
+            re.compile(
+                r"(?i)\b(secret|password|mot de passe|api[_ -]?key)\s*[:=]?\s*\S+"
+            ),
+        ),
+        ("ARABIC_PERSONAL_DATA", re.compile(r"[\u0600-\u06FF]{6,}")),
     )
-    text = re.sub(r"\b\d{10,16}\b", "[IDENTIFIANT_MASQUE]", text)
-    text = re.sub(r"(?i)\b(secret|password|mot de passe|api[_ -]?key)\s*[:=]?\s*\S+", "[SECRET_MASQUE]", text)
-    text = re.sub(r"(?:\b[ء-ي]+\b)", lambda match: "[TEXTE_ARABE_MASQUE]" if re.search(r"[\u0600-\u06FF]", match.group()) and len(match.group()) >= 6 else match.group(), text)
-    return text
+    findings = []
+    for entity_type, pattern in patterns:
+        for match in pattern.finditer(text):
+            findings.append(
+                {
+                    "entity_type": entity_type,
+                    "start": match.start(),
+                    "end": match.end(),
+                    "score": 1.0,
+                    "source": "REGEX_FR_AR",
+                }
+            )
+    return findings
+
+
+def _normalize_presidio_findings(findings: Any) -> list[dict[str, Any]]:
+    if not isinstance(findings, list):
+        raise RuntimeError("Presidio returned an invalid response")
+    normalized = []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            raise RuntimeError("Presidio returned an invalid finding")
+        start = finding.get("start")
+        end = finding.get("end")
+        entity_type = finding.get("entity_type") or finding.get("entity")
+        if (
+            type(start) is not int
+            or type(end) is not int
+            or not isinstance(entity_type, str)
+            or start < 0
+            or end <= start
+        ):
+            raise RuntimeError("Presidio returned an invalid finding")
+        normalized.append(
+            {
+                "entity_type": entity_type,
+                "start": start,
+                "end": end,
+                "score": finding.get("score"),
+                "source": "PRESIDIO",
+            }
+        )
+    return normalized
+
+
+def _combine_findings(
+    text: str,
+    presidio_findings: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    unique = {
+        (finding["entity_type"], finding["start"], finding["end"]): finding
+        for finding in [*presidio_findings, *_regex_findings(text)]
+    }
+    return list(unique.values())
 
 
 class PresidioAdapter:
@@ -34,32 +93,43 @@ class PresidioAdapter:
                     json={"text": text, "language": "en"},
                 )
                 response.raise_for_status()
-                findings = response.json()
+                findings = _combine_findings(
+                    text,
+                    _normalize_presidio_findings(response.json()),
+                )
                 return {
                     "findings": findings,
                     "masked_text": _apply_external_mask(text, findings),
+                    "source": "PRESIDIO",
+                    "supplementary_source": "REGEX_FR_AR",
                 }
         if not self.settings.demo_mode:
             raise RuntimeError("presidio unavailable")
-        findings = []
-        if re.search(r"[\w.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9-]+\.[A-Za-z0-9-]+", text):
-            findings.append("EMAIL_ADDRESS")
-        if re.search(r"\b\d{10,16}\b", text):
-            findings.append("FINANCIAL_OR_ID")
-        if re.search(r"(?i)\b(secret|password|mot de passe|api[_ -]?key)\b", text):
-            findings.append("SECRET")
-        if re.search(r"[\u0600-\u06FF]{6,}", text):
-            findings.append("ARABIC_PERSONAL_DATA")
-        return {"findings": findings, "masked_text": _masked_excerpt(text)}
+        findings = _combine_findings(text, [])
+        return {
+            "findings": findings,
+            "masked_text": _apply_external_mask(text, findings),
+            "source": "SIMULATOR",
+            "supplementary_source": "REGEX_FR_AR",
+        }
 
 
 def _apply_external_mask(text: str, findings: list[Any]) -> str:
     masked = text
-    for finding in sorted(findings, key=lambda item: item.get("start", 0), reverse=True):
+    last_start = len(text) + 1
+    for finding in sorted(
+        findings, key=lambda item: item.get("start", 0), reverse=True
+    ):
         start = finding.get("start")
         end = finding.get("end")
-        if isinstance(start, int) and isinstance(end, int) and 0 <= start < end <= len(masked):
+        if (
+            type(start) is int
+            and type(end) is int
+            and 0 <= start < end <= len(text)
+            and end <= last_start
+        ):
             masked = masked[:start] + "[SENSITIVE_DATA_MASQUE]" + masked[end:]
+            last_start = start
     return masked
 
 
@@ -69,13 +139,16 @@ class PromptGuardAdapter:
 
     async def analyze(self, text: str) -> dict[str, Any]:
         if self.settings.prompt_guard_url:
-            async with httpx.AsyncClient(timeout=5) as client:
+            async with httpx.AsyncClient(timeout=45) as client:
                 response = await client.post(
                     f"{self.settings.prompt_guard_url.rstrip('/')}/analyze",
                     json={"text": text},
                 )
                 response.raise_for_status()
-                return response.json()
+                result = response.json()
+                if not isinstance(result, dict):
+                    raise RuntimeError("Prompt Guard returned an invalid response")
+                return {**result, "source": "PROMPT_GUARD_LOCAL"}
         if not self.settings.demo_mode:
             raise RuntimeError("prompt guard unavailable")
         suspicious = bool(
@@ -84,7 +157,11 @@ class PromptGuardAdapter:
                 text,
             )
         )
-        return {"risk": "high" if suspicious else "low", "score": 0.95 if suspicious else 0.05}
+        return {
+            "risk": "high" if suspicious else "low",
+            "score": 0.95 if suspicious else 0.05,
+            "source": "SIMULATOR",
+        }
 
 
 class OpaAdapter:
@@ -152,13 +229,44 @@ class LocalModelAdapter:
                 '"references":["CTRL-DEMO-001"],'
                 '"validation_status":"PENDING_HUMAN_VALIDATION"}'
             )
+        if self.settings.model_api == "openai":
+            request_body = {
+                "model": self.settings.model_name,
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+            }
+        elif self.settings.model_api == "ollama":
+            request_body = {
+                "model": self.settings.model_name,
+                "prompt": prompt,
+            }
+        else:
+            raise RuntimeError("unsupported local model API")
+
         async with httpx.AsyncClient(timeout=timeout_ms / 1000) as client:
             response = await client.post(
                 self.settings.model_url,
-                json={"model": self.settings.model_name, "prompt": prompt},
+                json=request_body,
             )
             response.raise_for_status()
             data = response.json()
+            if self.settings.model_api == "openai":
+                if not isinstance(data, dict):
+                    raise RuntimeError("local model returned an invalid chat completion")
+                choices = data.get("choices")
+                if (
+                    not isinstance(choices, list)
+                    or not choices
+                    or not isinstance(choices[0], dict)
+                ):
+                    raise RuntimeError("local model returned an invalid chat completion")
+                message = choices[0].get("message")
+                if not isinstance(message, dict):
+                    raise RuntimeError("local model returned an invalid chat completion")
+                content = message.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    raise RuntimeError("local model returned an invalid chat completion")
+                return content
             return data.get("response") or data.get("text") or ""
 
 

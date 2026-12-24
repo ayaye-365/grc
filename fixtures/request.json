@@ -9,14 +9,14 @@
   "prompt_template_id": "m2-control-analysis",
   "prompt_version": "1.0",
   "input": {
-    "instruction": "Évaluer les éléments transmis au regard du contrôle demandé.",
+    "instruction": "Review the evidence for the requested control.",
     "control_id": "CTRL-DEMO-001"
   },
   "evidence": [
     {
       "evidence_id": "EV-DEMO-001",
       "document_version": "1",
-      "excerpt": "Texte synthétique de démonstration.",
+      "excerpt": "Synthetic evidence.",
       "classification": "public"
     }
   ],

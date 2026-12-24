@@ -24,7 +24,8 @@ python -m pip install -r requirements.txt
 python -m pytest -q
 ```
 
-**Résultat attendu** : `24 passed, 1 skipped` (le test ignoré nécessite un vrai serveur OPA, voir étape 4).
+**Dernier résultat observé en mode simulateur** : `25 passed, 3 skipped, 1 warning in 1.65s`.
+Les tests ignorés nécessitent respectivement OPA, Presidio et Prompt Guard réellement configurés.
 
 Si un test échoue ici, ne pas poursuivre vers l'étape suivante : identifier et corriger la régression d'abord.
 
@@ -77,7 +78,7 @@ python -c "import sqlite3; c=sqlite3.connect('data/outbox.sqlite3'); [print(r[0]
 
 Vérifier qu'un événement JSON existe par requête envoyée, et qu'il ne contient **ni texte brut des preuves, ni secret en clair**.
 
-## Étape 4 — Test complet avec Docker (vrai OPA, réseau isolé)
+## Étape 4 — Test avec Docker (OPA et Presidio réels, Prompt Guard simulé)
 
 Nécessite Docker Desktop démarré.
 
@@ -95,16 +96,65 @@ curl.exe -sS -X POST http://localhost:8181/v1/data/mvp/platform/decision `
 ```
 Résultat attendu : `{"result":"AUTHORIZED"}`
 
+Vérifier Presidio avec l'email anglais :
+
+```powershell
+curl.exe -sS -X POST http://localhost:3000/analyze `
+  -H "Content-Type: application/json" `
+  -d '{"text":"Contact audit-team@example.com for synthetic details.","language":"en"}'
+```
+
+Le résultat doit contenir `"entity_type":"EMAIL_ADDRESS"`.
+
+Prompt Guard est exécuté localement. Pour le modèle Meta gated, acceptez les conditions HF et ajoutez un token de lecture à `.env`. Le token sert seulement à télécharger les poids, pas à l'inférence. Ajoutez aussi `PROMPT_GUARD_URL=http://prompt-guard:8001`, puis récupérez les poids une seule fois :
+
+```powershell
+docker compose --profile model-download run --rm prompt-guard-download
+```
+
+Démarrez ensuite le profil local :
+
+```powershell
+docker compose --profile real-model up -d --build
+```
+
+Le téléchargement se fait dans un conteneur séparé et persiste dans un volume nommé. Le conteneur d'inférence monte ce volume en lecture seule, est en mode offline et n'a pas d'interface externe. Aucune entrée utilisateur n'est envoyée à Hugging Face.
+
+Repli non gated si le dépôt Meta ne peut pas être téléchargé : définir `PROMPT_GUARD_MODEL_ID=protectai/deberta-v3-base-prompt-injection-v2`, exécuter la commande de téléchargement ci-dessus (aucun token n'est utilisé pour ce modèle), puis recréer le profil réel. Ce modèle est anglais et son projet upstream est archivé.
+
 Relancer la même requête `/v1/requests` qu'à l'étape 3 (port 8000), et vérifier dans l'événement de traçabilité que `policy_engine` vaut `"OPA"` (et non `"SIMULATOR"`), confirmant que c'est le vrai moteur de politiques qui a répondu.
 
-Lancer la suite de tests **dans le conteneur**, avec OPA réellement branché :
+Lancer la suite de tests **dans le conteneur**, avec OPA et Presidio réellement branchés :
 
 ```powershell
 docker cp .\tests\test_acceptance.py grc-gateway-1:/tmp/test_acceptance.py
 docker compose exec -T gateway python -m pytest -q /tmp/test_acceptance.py
 docker compose exec -T gateway rm -f /tmp/test_acceptance.py
 ```
-Résultat attendu : `25 passed`
+Résultat vérifié avec `PROMPT_GUARD_URL` désactivé : `27 passed, 1 skipped, 1 warning in 2.51s` avec OPA et Presidio réels, Prompt Guard simulé. Le test local du modèle doit être exécuté après le téléchargement des poids; il ne fait aucun appel d'inférence externe.
+
+## Générateur Llama local (séparé de Prompt Guard)
+
+Le dépôt Meta `meta-llama/Llama-3.1-8B` distribue des Safetensors; Docker Model Runner utilise des GGUF. Utilise cette variante communautaire Instruct Q4_K_M dérivée de Llama 3.1 8B (environ 4,9 Go), compatible avec son backend local :
+
+```powershell
+docker desktop enable model-runner
+docker model pull hf.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF:Q4_K_M
+docker model configure --context-size 4096 hf.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF:Q4_K_M
+docker model configure hf.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF:Q4_K_M -- --n-gpu-layers 0
+docker model list
+docker model run hf.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF:Q4_K_M "Réponds uniquement en JSON."
+```
+
+Configure dans `.env` :
+
+```dotenv
+LOCAL_MODEL_URL=http://model-runner.docker.internal/engines/v1/chat/completions
+LOCAL_MODEL_NAME=huggingface.co/bartowski/meta-llama-3.1-8b-instruct-gguf:Q4_K_M
+LOCAL_MODEL_API=openai
+```
+
+Puis redémarre la passerelle avec `docker compose up -d --build gateway`. Le modèle est mis en cache par Docker Model Runner; l'inférence passe par son endpoint local. Ce générateur ne remplace pas le classifieur Prompt Guard.
 
 ## Étape 5 — Vérifier le blocage réseau (scénario MVP-12)
 
@@ -116,8 +166,10 @@ Résultat attendu : échec avec une erreur réseau (ex. `Network is unreachable`
 ## Étape 6 — Nettoyer l'environnement
 
 ```powershell
-docker compose down -v
+docker compose down
 ```
+
+Ne pas ajouter `-v` si tu veux conserver le cache local des poids.
 
 ## En cas d'échec
 
@@ -128,5 +180,7 @@ Si une étape échoue ou donne un résultat inattendu :
 
 ## Limites connues (voir aussi `RAPPORT_MVP.md`)
 
-- Presidio, Prompt Guard 2 et le modèle local tournent uniquement en **mode simulateur** dans cette configuration — aucun vrai service n'est démarré pour eux (seul OPA est réellement branché).
+- OPA est réellement branché.
+- Presidio est réellement branché dans Compose et est testé sur une adresse email anglaise.
+- Meta Prompt Guard 86M est chargé localement; le test réel n'est validé qu'après le téléchargement des poids dans le volume persistant.
 - L'isolement réseau du scénario MVP-12 ne couvre que les conteneurs de ce `docker-compose.yaml` ; un module M2 tournant hors de ce réseau nécessiterait un contrôle réseau séparé.

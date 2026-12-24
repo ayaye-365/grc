@@ -95,6 +95,9 @@ class Pipeline:
             "quota": "NOT_CHECKED",
             "references": "NOT_CHECKED",
             "policy_engine": "NOT_USED",
+            "presidio_source": "NOT_USED",
+            "presidio_supplementary_source": "NOT_USED",
+            "prompt_guard_source": "NOT_USED",
         }
 
         if request.caller_module != identity.module:
@@ -160,10 +163,18 @@ class Pipeline:
                 evidence_text + "\n" + request.input.instruction
             )
         except Exception:
+            event_control["presidio_source"] = "PRESIDIO_ERROR"
             return await self._reject_and_trace(request, "SENSITIVE_DATA_NOT_MASKED", policy_versions, None, False, event_control, started)
 
+        event_control["presidio_source"] = sensitivity["source"]
+        event_control["presidio_supplementary_source"] = sensitivity[
+            "supplementary_source"
+        ]
         findings = sensitivity.get("findings", [])
-        if "SECRET" in findings:
+        if any(
+            finding.get("entity_type") == "SECRET"
+            for finding in findings
+        ):
             event_control["masking"] = "PROHIBITED"
             return await self._reject_and_trace(request, "SENSITIVE_DATA_NOT_MASKED", policy_versions, None, False, event_control, started)
         sensitive = bool(findings)
@@ -179,12 +190,12 @@ class Pipeline:
         try:
             injection = await self.prompt_guard.analyze(masked_text)
         except Exception:
+            event_control["prompt_guard_source"] = "PROMPT_GUARD_ERROR"
             return await self._reject_and_trace(request, "PROMPT_INJECTION_SUSPECTED", policy_versions, None, sensitive, event_control, started)
 
-        injection_suspected = (
-            injection.get("risk") == "high"
-            or float(injection.get("score", 0)) >= 0.8
-        )
+        event_control["prompt_guard_source"] = injection["source"]
+        # The score is confidence in the predicted label, not injection probability.
+        injection_suspected = injection.get("risk") != "low"
         event_control["injection"] = "SUSPECTED" if injection_suspected else "CLEAR"
         if injection_suspected:
             return await self._reject_and_trace(request, "PROMPT_INJECTION_SUSPECTED", policy_versions, None, sensitive, event_control, started)
